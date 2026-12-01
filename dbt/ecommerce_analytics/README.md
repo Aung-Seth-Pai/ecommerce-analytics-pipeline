@@ -208,6 +208,9 @@ thelook is generated data, and some of its patterns would not hold in a real sho
 - **Inventory `created_at` and `sold_at` describe no real stock process,** so no mart uses them; stock units only supply each item's cost.
 - **A stock unit's cost always equals its product's cost.**
 - **Amounts are stored as floats** in the source; prices are whole cents and costs have at most 4 decimals. The currency is assumed to be USD.
+- **Every session views at least one product,** so a "product view" step in a funnel is always 100%.
+- **Sessions and users use different traffic-source values.** Sessions: Adwords, Email, Facebook, Organic, YouTube. Users' sign-up source: Display, Email, Facebook, Organic, Search. Compare them only where the names match.
+- **Purchase sessions follow order items, not orders.** thelook generates one session with exactly one purchase event per item bought, so sessions with a purchase outnumber orders and can't be matched to them; session conversion reads as "sessions with a purchase event", not "sessions that became an order".
 
 ## Roadmap
 

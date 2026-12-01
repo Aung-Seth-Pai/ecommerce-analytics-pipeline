@@ -8,7 +8,9 @@ An end-to-end analytics pipeline: a simulated e-commerce source that changes eve
 ![dbt](https://img.shields.io/badge/dbt-v2-FF694B?logo=dbt&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
-**Dashboard:** [Ecommerce Performance Overview](https://datastudio.google.com/reporting/d6868a15-0562-41e3-a816-f83315099fa3)
+**Dashboard:** [TheLook Ecommerce Clothing Store](https://datastudio.google.com/reporting/d6868a15-0562-41e3-a816-f83315099fa3) (Data Studio)
+
+[![Performance Overview page of the dashboard](docs/assets/dashboard_overview.png)](https://datastudio.google.com/reporting/d6868a15-0562-41e3-a816-f83315099fa3)
 
 > Phase 1 Complete: end-to-end pipeline, tested star schema, dashboard. Depth phases planned below - See the [roadmap](#roadmap).
 
@@ -20,15 +22,14 @@ This repository is a complete, working analytics pipeline on Google Cloud's free
 
 The marts and the [dashboard](https://datastudio.google.com/reporting/d6868a15-0562-41e3-a816-f83315099fa3) answer these questions, in the order the dashboard reads:
 
-| Question | Built from |
-|---|---|
-| How is the business doing against the previous period? Net sales, gross profit and margin, orders and AOV, plus cancellations, returns and delivery time | `fct_orders` |
-| Are net sales growing week over week? | `fct_orders` |
-| Why did net sales change: more orders, bigger baskets, higher item prices, or more repeat customers? | `fct_orders` |
-| Which departments and categories drive net sales and gross margin? | `fct_order_items`, `dim_products` |
-| How fast do orders ship and arrive, and how often are they returned? Measured only on orders old enough for the outcome to be known | `fct_orders` |
-| Which traffic sources bring sessions that reach a product page, the cart and a purchase? | `fct_sessions` |
-| How much money came in and went back out each month? Counted on the date money moved, so a closed month never changes | `fct_sales_movements` |
+| Question | Built from | Dashboard page |
+|---|---|---|
+| Of everything ordered (GMV), how much did customers keep (net sales), and at what gross margin? | `fct_orders`, `fct_order_items` | Performance Overview |
+| How much money came in and went back out each month? Gross sales, refunds and net sales, counted on the date money moved, so a closed month never changes | `fct_sales_movements` | Finance |
+| Which departments and categories drive net sales and gross margin? | `fct_order_items`, `dim_products` | Performance Overview |
+| How fast do orders ship and arrive, and how often are they returned? Measured only on orders old enough for the outcome to be known | `fct_orders` | Operations & Fulfilment |
+| Which traffic sources bring sessions that reach the cart and a purchase? | `fct_sessions` | Acquisition & Funnel |
+| How much revenue comes from first orders versus repeat customers? | `fct_orders` | Performance Overview |
 
 Metric definitions (GMV, net sales, gross profit, the two date bases for revenue, and the maturity windows) are in the [dbt README](dbt/ecommerce_analytics/README.md#key-design-choices).
 
