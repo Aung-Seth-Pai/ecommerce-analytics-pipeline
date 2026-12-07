@@ -51,7 +51,7 @@ How data flows through the layers:
   </tr>
 </table>
 
-Each environment has one dataset (`ecommerce_dev` locally; `ecommerce_ci` and `ecommerce_prod` come with CI/CD in Phase 2), and the layers inside it are told apart by table prefix.
+Each environment has one dataset (`ecommerce_dev` locally, `ecommerce_ci` for pull requests and `ecommerce_prod` for deploys), and the layers inside it are told apart by table prefix.
 
 ## Models
 
@@ -162,7 +162,7 @@ Both values are thelook's hard limits: every return happens within 3 days of del
 
 **Prerequisites:**
 - `ecommerce_raw` loaded by the pipeline's loader; see the [project README](../../README.md).
-- dbt v2, installed with the project's dependency group: `uv sync --group dbt`, from the repository root.
+- dbt v2, installed by `uv sync` from the repository root. Its version is pinned in `uv.lock`, so local runs, CI and deploys use the same dbt.
 - Google Cloud credentials **without key files**: Application Default Credentials that impersonate a service account.
 
 ```bash
@@ -185,6 +185,8 @@ ecommerce_analytics:
       location: US
       threads: 4
 ```
+
+CI and Deploy use [`ci/profiles.yml`](ci/profiles.yml) instead, with `ci` and `prod` targets. It reads the project ID from the `GCP_PROJECT_ID` environment variable, which the workflows set from a repository secret, and the credentials from the workflow's workload identity federation login.
 
 **Commands**, run from `dbt/ecommerce_analytics` with the virtual environment active:
 
@@ -214,6 +216,5 @@ thelook is generated data, and some of its patterns would not hold in a real sho
 
 ## Roadmap
 
-- **Phase 2:** CI/CD with GitHub Actions and workload identity federation: every pull request builds into `ecommerce_ci`; merges and a daily schedule build into `ecommerce_prod`.
-- **After Phase 1:** billing, incremental models with lookback windows (the maturity flags and session rows change for recent data), partitioning and clustering.
+- **Phase 3:** billing, incremental models with lookback windows (the maturity flags and session rows change for recent data, so recent rows must be recomputed, not only new ones), partitioning and clustering.
 - **Later phases:** status changes and deletes from the simulator, late and messy batches, Type 2 history with surrogate keys, an unknown-user member for anonymous activity, and a monthly per-user snapshot.
