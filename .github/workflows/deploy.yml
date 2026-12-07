@@ -1,0 +1,62 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]          # merging a PR is a push to main
+  # No schedule yet: the source is regenerated, not appended, so raw only changes
+  # schedule:
+  #   - cron: "20 23 * * *"     # daily at 23:20 UTC
+  workflow_dispatch:          # a "Run workflow" button on the Actions tab
+
+permissions: {}
+
+# Deploys queue and are never cancelled: a build stopped halfway would leave
+# prod with some tables rebuilt and others not.
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+jobs:
+  dbt:
+    name: dbt build (prod)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production   # unlocks GCP_PROD_SA; GitHub allows this only from main
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      DBT_PROFILES_DIR: ${{ github.workspace }}/dbt/ecommerce_analytics/ci
+    defaults:
+      run:
+        working-directory: dbt/ecommerce_analytics
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          activate-environment: true
+
+      - name: Install dependencies from uv.lock
+        run: uv sync --frozen
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_PROD_SA }}
+
+      - name: Install dbt packages
+        run: dbt deps
+
+      - name: Check the connection
+        run: dbt debug --target prod
+
+      - name: Build and test every model
+        run: dbt build --target prod --static-analysis strict
