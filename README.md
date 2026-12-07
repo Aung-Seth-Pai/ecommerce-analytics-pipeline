@@ -2,6 +2,7 @@
 
 An end-to-end analytics pipeline: a simulated e-commerce source that changes every day, a Python loader into BigQuery, a tested Kimball star schema built with dbt, and a Data Studio (formerly Looker Studio) dashboard.
 
+[![Deploy](https://github.com/Aung-Seth-Pai/ecommerce-analytics-pipeline/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/Aung-Seth-Pai/ecommerce-analytics-pipeline/actions/workflows/deploy.yml)
 ![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
 ![DuckDB](https://img.shields.io/badge/DuckDB-snapshot-FFF000?logo=duckdb&logoColor=black)
 ![BigQuery](https://img.shields.io/badge/BigQuery-warehouse-669DF6?logo=googlebigquery&logoColor=white)
@@ -12,11 +13,11 @@ An end-to-end analytics pipeline: a simulated e-commerce source that changes eve
 
 [![Performance Overview page of the dashboard](docs/assets/dashboard_overview.png)](https://datastudio.google.com/reporting/d6868a15-0562-41e3-a816-f83315099fa3)
 
-> Phase 1 Complete: end-to-end pipeline, tested star schema, dashboard. Depth phases planned below - See the [roadmap](#roadmap).
+> Phase 1 Complete: end-to-end pipeline, tested star schema, dashboard and CI/CD with GitHub Actions. Depth phases planned below - See the [roadmap](#roadmap).
 
 ## Overview
 
-This repository is a complete, working analytics pipeline on Google Cloud's free tier, from source data to dashboard. It replays Google's public `thelook_ecommerce` dataset as daily batches, loads them into BigQuery, models them into a tested star schema with dbt, and serves them to Data Studio.
+This repository is a complete, working analytics pipeline on Google Cloud's free tier, from source data to dashboard. It replays Google's public `thelook_ecommerce` dataset as daily batches, loads them into BigQuery, models them into a tested star schema with dbt, and serves them to Data Studio. Changes reach production only through pull requests that build and test every model, and the dashboard reads a production dataset that changes only when a deploy runs.
 
 ## What this answers
 
@@ -144,18 +145,39 @@ Each part has its own README with the details: the [Python package](src/ecom_pip
 
 **dbt.** dbt turns raw into staging, intermediate and mart models. See the [dbt project README](dbt/ecommerce_analytics/README.md) for the layers, models, bus matrix, design choices and tests.
 
+
+## CI/CD and environments
+
+dbt builds the same models into three datasets, all from the same raw data:
+
+| Dataset | Built by | When |
+|---|---|---|
+| `ecommerce_dev` | You, locally | Whenever you run `dbt build` |
+| `ecommerce_ci` | The **CI** workflow | On every pull request to `main` |
+| `ecommerce_prod` | The **Deploy** workflow | On every merge to `main`, and on demand after a data refresh. The dashboard reads this dataset. |
+
+- **CI** ([`ci.yml`](.github/workflows/ci.yml)) runs the Python tests, then builds and tests every dbt model in `ecommerce_ci`. Both checks must pass before a pull request can merge.
+- **Deploy** ([`deploy.yml`](.github/workflows/deploy.yml)) builds and tests every model in `ecommerce_prod`. Deploys wait for each other and are never cancelled, so production is never left half rebuilt.
+- **No stored keys.** GitHub Actions signs in to Google Cloud with workload identity federation. CI and production use separate service accounts: the CI account can write only to `ecommerce_ci`, and the production account can be used only from `main`.
+- **Protected `main`.** Changes reach `main` only through pull requests with passing checks, and its history stays linear.
+- **One dbt version everywhere.** dbt is pinned in `uv.lock`, so local runs, CI and deploys use the same binary.
+
+**Data refresh.** Google regenerates thelook every day instead of adding new days, so a newer copy holds a different set of orders and users and cannot be appended to the existing raw tables. New data therefore arrives as a full refresh, about once a month: take a new snapshot, clear the old landed batches and raw tables, replay and load from the start, then run the Deploy workflow from the Actions tab. Scheduled runs will follow once the simulator can create new days beyond the end of its snapshot (see the [roadmap](#roadmap)).
+
 ## Key features
 
 - **Simulated change data.** The source is copied once into a frozen snapshot, then replayed as daily batches of inserts and updates, so the pipeline handles new and changing data every day, as in production.
 - **Idempotent, at-least-once loading.** The loader only appends and may load a batch twice; staging removes the copies. This works on BigQuery's free sandbox, which allows no updates or deletes.
 - **Current state from a change log.** Raw keeps every version of every row; dbt picks the latest version per key with a deterministic tiebreak and keeps deletes as tombstones.
 - **A tested dimensional model.** Four dimensions and six facts, with tests at every layer and reconciliations between facts.
+- **Every change tested before it ships.** Pull requests build and test the whole warehouse in a CI dataset, and only merged code is deployed to the production dataset the dashboard reads.
 - **Consistent metric definitions.** Standard retail terms (GMV, net sales, gross profit), revenue by order date and by the date money moved, and return rates and delivery times measured only once their outcome can be known.
-- **No stored credentials.** Local runs use Application Default Credentials with service account impersonation.
+- **No stored credentials.** Local runs use Application Default Credentials with service account impersonation, and GitHub Actions uses workload identity federation, with separate identities for CI and production.
 
 ## Project structure
 
 ```
+├── .github/workflows/          CI and Deploy workflows
 ├── src/ecom_pipeline/          Python package
 │   ├── generator/              snapshot, simulator and runner
 │   ├── landing_contract.py     the shared format of landed batches
@@ -163,6 +185,7 @@ Each part has its own README with the details: the [Python package](src/ecom_pip
 │   └── config.py               settings for every command, from .env
 ├── tests/                      pytest tests for the package
 ├── dbt/ecommerce_analytics/    the dbt project
+│   └── ci/                     dbt profile used by GitHub Actions
 ├── notebook/eda/               exploratory analysis of the source
 └── docs/                       documentation and assets
 ```
@@ -173,24 +196,25 @@ Each part has its own README with the details: the [Python package](src/ecom_pip
 uv run pytest               # the Python package
 ```
 
-The dbt tests run as part of `dbt build`.
+The dbt tests run as part of `dbt build`. Both run on every pull request; see [CI/CD and environments](#cicd-and-environments).
 
 ## Roadmap
 
 | Phase | Scope | Status |
 |---|---|---|
 | 0. Foundations | Exploratory analysis, source snapshot, BigQuery sandbox checks | Done |
-| 1. End to end | Landing, loading, staging, current state, Kimball marts, dashboard, documentation | Done |
-| 2. Automation | CI/CD with GitHub Actions and workload identity federation; separate CI and production datasets | Planned |
-| 3. Simulator, loader, runner | Daily batches, safe reruns, a load record, scheduled runs | Built early; scheduling planned |
-| 4. Change over time | Status changes and deletes flowing through to history models | Status changes replayed; deletes and history planned |
+| 1. End to end | Simulator and runner, landing, loading, staging, current state, Kimball marts, dashboard, documentation | Done |
+| 2. Automation | CI/CD with GitHub Actions and workload identity federation; separate CI and production datasets | Done |
+| 3. Incremental models | Billing with spending guardrails, incremental models with lookback windows, partitioning and clustering | Planned |
+| 4. Change over time | Status changes and deletes flowing through to history models; the simulator creating new days beyond the end of its snapshot, so the pipeline can run on a schedule | Status changes replayed; the rest planned |
 | 5. Messy reality | Late, duplicate and missing batches, schema drift, dirty values, and a test for each | Planned |
-| 6. Warehouse and BI depth | Type 2 dimensions, incremental models, partitioning, full dashboard | Planned |
+| 6. Warehouse and BI depth | Type 2 dimensions, periodic snapshots, row-level security, full dashboard | Planned |
 
 ## Known limitations
 
 - **The data is synthetic.** thelook is generated, and some of its patterns would not occur in a real shop. They are listed in the [dbt README](dbt/ecommerce_analytics/README.md#known-data-caveats).
-- **Free tier.** The BigQuery sandbox allows no updates or deletes, so every model is rebuilt in full for now, and tables expire after 60 days; raw is reloaded from the landed files and dbt rebuilds the rest.
+- **Free tier.** The BigQuery sandbox allows no updates or deletes, so every model is rebuilt in full until incremental models arrive in Phase 3. Sandbox tables expire 60 days after they are created: every deploy recreates the production tables, but raw is renewed only by a data refresh, so a refresh is due at least every 50 days. If raw does expire, it is reloaded from the landed files.
+- **Monthly data refresh** Google regenerates `thelook_ecommerce` every day: each new copy runs up to the current date, but its whole history is generated again, with different orders, users and events. A newer copy therefore cannot be appended to the raw tables already loaded, so bringing the data up to date means a full reload from a new snapshot, done about once a month; see [CI/CD and environments](#cicd-and-environments). This is a limit of the source, not of the batch replay: the runner already delivers the snapshot day by day. Daily updates will come once the simulator can create new days beyond the end of its snapshot (Phase 4), so the data keeps growing without a new snapshot.
 - **The snapshot file is not shared.** Each user takes their own copy from the public dataset, so two copies taken on different days can differ.
 
 ## Acknowledgements
