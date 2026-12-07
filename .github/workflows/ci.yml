@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+# No permissions by default; each job asks for only what it needs.
+permissions: {}
+
+# A new push to a pull request cancels that pull request's older run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          activate-environment: true
+
+      - name: Install dependencies from uv.lock
+        run: uv sync --frozen
+
+      - name: Run tests
+        run: pytest
+
+  dbt:
+    name: dbt build
+    # Pull requests from forks get no secrets, so the job is skipped for them.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # lets the job ask GitHub for an OIDC token (workload identity federation)
+    # Every pull request builds into the same dataset, so dbt runs wait for each other.
+    concurrency:
+      group: ecommerce-ci-dataset
+      cancel-in-progress: false
+    env:
+      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      DBT_PROFILES_DIR: ${{ github.workspace }}/dbt/ecommerce_analytics/ci
+    defaults:
+      run:
+        working-directory: dbt/ecommerce_analytics
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          activate-environment: true
+
+      - name: Install dependencies from uv.lock
+        run: uv sync --frozen
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_CI_SA }}
+
+      - name: Install dbt packages
+        run: dbt deps
+
+      - name: Check the connection
+        run: dbt debug --target ci
+
+      - name: Build and test every model
+        run: dbt build --target ci --static-analysis strict
