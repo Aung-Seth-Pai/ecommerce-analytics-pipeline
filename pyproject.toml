@@ -20,7 +20,7 @@ dev = [
     "pytest>=9.1.1",
 ]
 dbt = [
-    "dbt>=2.0.8",
+    "dbt>=2.0.14",
 ]
 notebook = [
     "ipykernel>=7.4.0",
@@ -37,3 +37,6 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "ecom_pipeline"
+
+[tool.uv]
+default-groups = ["dev", "dbt"]

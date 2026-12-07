@@ -449,12 +449,12 @@ wheels = [
 
 [[package]]
 name = "dbt"
-version = "2.0.8"
+version = "2.0.14"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mashumaro", extra = ["msgpack"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3e/e6/da179c17bd42ead7d70215f83ad2efafd8d525fc4e0e502c824e25ae52bb/dbt-2.0.8.tar.gz", hash = "sha256:b6c002bc792df98c0408785e3b4b25f51ffce9849651c54505cc95bc511b1bb9", size = 3286, upload-time = "2026-10-09T16:27:23.571Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b9/2e/075512fb72ce59e1d7cb58ecd7d3308536112af516c581cd081621afd453/dbt-2.0.14.tar.gz", hash = "sha256:80f20bc6db0a46883d6cefd6b51c99633528e3acb14b4707c148c39b9b429883", size = 3337, upload-time = "2026-12-02T07:43:41.244Z" }
 
 [[package]]
 name = "debugpy"
@@ -552,7 +552,7 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dbt = [{ name = "dbt", specifier = ">=2.0.8" }]
+dbt = [{ name = "dbt", specifier = ">=2.0.14" }]
 dev = [{ name = "pytest", specifier = ">=9.1.1" }]
 notebook = [
     { name = "db-dtypes", specifier = ">=1.8.0" },
