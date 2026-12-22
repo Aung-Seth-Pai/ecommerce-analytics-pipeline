@@ -24,4 +24,4 @@ dbt_packages/
 # others
 notebook/scratch
 .user.yml
-
+proj-migrate.sh
