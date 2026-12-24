@@ -66,10 +66,11 @@ jobs:
         run: dbt debug --target prod
 
       - name: Build and test every model
-        if: ${{ github.event.inputs.mode == 'build' }}
+        if: github.event.inputs.mode != 'manifest-only'
         run: dbt build --target prod --static-analysis strict
-      - name: Write the prod manifest (for slim CI) without building 
-        if: ${{ github.event.inputs.mode == 'manifest-only' }}
+
+      - name: Write the prod manifest (for slim CI) without building
+        if: github.event.inputs.mode == 'manifest-only'
         run: dbt parse --target prod
       
       - name: Remove the project ID from the manifest
