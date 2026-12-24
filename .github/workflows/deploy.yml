@@ -60,14 +60,6 @@ jobs:
 
       - name: Build and test every model
         run: dbt build --target prod --static-analysis strict
-
-      - name: Upload the prod manifest for slim CI
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dbt-prod-manifest
-          path: dbt/ecommerce_analytics/target/manifest.json
-          if-no-files-found: error
-          retention-days: 90
       
       - name: Remove the project ID from the manifest
         run: |
@@ -77,3 +69,11 @@ jobs:
             exit 1
           fi
           grep -qF "__GCP_PROJECT__" target/manifest.json
+
+      - name: Upload the prod manifest for slim CI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dbt-prod-manifest
+          path: dbt/ecommerce_analytics/target/manifest.json
+          if-no-files-found: error
+          retention-days: 90
