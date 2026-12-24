@@ -3,10 +3,17 @@ name: Deploy
 on:
   push:
     branches: [main]          # merging a PR is a push to main
+    paths: ['dbt/**']         # merge that change no dbt files don't touch prod
   # No schedule yet: the source is regenerated, not appended, so raw only changes
   # schedule:
   #   - cron: "20 23 * * *"     # daily at 23:20 UTC
   workflow_dispatch:          # a "Run workflow" button on the Actions tab
+    inputs:
+      mode:
+        description: "build = full build. manifest-only = publish a manifest without building (only when prod already matches main)."
+        type: choice
+        options: [build, manifest-only]
+        default: build
 
 permissions: {}
 
@@ -59,15 +66,12 @@ jobs:
         run: dbt debug --target prod
 
       - name: Build and test every model
+        if: github.event.inputs.mode != 'manifest-only'
         run: dbt build --target prod --static-analysis strict
 
-      - name: Upload the prod manifest for slim CI
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dbt-prod-manifest
-          path: dbt/ecommerce_analytics/target/manifest.json
-          if-no-files-found: error
-          retention-days: 90
+      - name: Write the prod manifest (for slim CI) without building
+        if: github.event.inputs.mode == 'manifest-only'
+        run: dbt parse --target prod
       
       - name: Remove the project ID from the manifest
         run: |
@@ -77,3 +81,11 @@ jobs:
             exit 1
           fi
           grep -qF "__GCP_PROJECT__" target/manifest.json
+
+      - name: Upload the prod manifest for slim CI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dbt-prod-manifest
+          path: dbt/ecommerce_analytics/target/manifest.json
+          if-no-files-found: error
+          retention-days: 90
