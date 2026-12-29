@@ -20,6 +20,7 @@ from google.cloud import bigquery
 from ecom_pipeline import loader
 from ecom_pipeline.generator import runner
 from ecom_pipeline.landing_contract import MANIFEST_NAME, batch_dir_name
+from ecom_pipeline.config import Settings
 
 DATASET = "test-project.ecommerce_raw"
 REPLAY_START = pd.Timestamp("2026-01-03", tz="UTC")
@@ -224,6 +225,11 @@ def test_a_later_run_loads_only_the_batches_landed_since(land, client):
     assert len(client.rows("orders")) == manifest_rows(landing_dir, "orders")
 
 # --- one run at a time ------------------------------------------------------------------------
+
+def test_the_loader_refuses_to_run_without_a_service_account():
+    settings = Settings(_env_file=None, loader_service_account=None)
+    with pytest.raises(ValueError, match="LOADER_SERVICE_ACCOUNT is not set"):
+        settings.require_loader_service_account()
 
 def hold_lock(landing_dir):
     """Create the lock file, as a run in progress would."""

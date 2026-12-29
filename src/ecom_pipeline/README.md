@@ -72,6 +72,9 @@ The manifest (`Manifest`) records the batch id, its window, the seed, and each t
 - **Checks.** Row counts are compared with the manifest before and after each load job. Empty tables are skipped, and only Parquet files are accepted.
 - **State.** When every table of a batch is in, one row is appended to `_loaded_batches`. That table is the loader's only state: a batch listed there is not loaded again. It sits beside the data it describes, so the two can't disagree.
 - **At least once.** If a run stops partway through a batch, the tables already appended stay, and the next run appends the whole batch again. The copies differ only in `_loaded_at`, and dbt staging keeps one row per key and batch. BigQuery's free sandbox allows no deletes, so a partial load can't be undone in raw; removing copies downstream is how managed loaders handle the same problem.
+- **One run at a time.** A run holds `.loader.lock` in the landing zone while it reads `_loaded_batches` and loads, so a second run stops at once instead of loading the same batches again. After a crash, check that no loader is running, then delete the file.
+- **Its own identity.** The loader acts as the service account in `LOADER_SERVICE_ACCOUNT`, impersonated from your own login, and refuses to run without it. That account can write only to raw.
+
 
 ## Configuration
 
@@ -84,10 +87,11 @@ The manifest (`Manifest`) records the batch id, its window, the seed, and each t
 | `gcp_location` | `GCP_LOCATION` | `US` |
 | `source_dataset` | `SOURCE_DATASET` | `bigquery-public-data.thelook_ecommerce` |
 | `raw_dataset` | `RAW_DATASET` | `ecommerce_raw` |
+| `loader_service_account` | `LOADER_SERVICE_ACCOUNT` | none; required by the loader, which never runs as your own account |
 | `duckdb_path` | `DUCKDB_PATH` | `data/snapshot.duckdb` |
 | `landing_dir` | `LANDING_DIR` | `data/landing` |
 
-Credentials are not settings. Google's libraries find them through Application Default Credentials: your `gcloud` login locally, workload identity in CI.
+Credentials are not settings: Google's libraries find them through Application Default Credentials, your `gcloud` login locally and workload identity in CI. Which service account a command acts as is a setting: the loader impersonates `loader_service_account`, which needs your login to have Service Account Token Creator on it. The snapshot only reads public data and runs as your own login.
 
 ## Tests
 
@@ -100,42 +104,4 @@ uv run pytest
 | `tests/conftest.py` | an in-memory DuckDB snapshot with the source schema, and small hand-made tables |
 | `tests/simulator/` | windows, masking, status, `_op`, `_source_updated_at`, reading the snapshot, and the structure of a batch |
 | `tests/test_landing_contract.py` | folder names, the three writer rules, and manifest validation |
-| `tests/test_loader.py` | loading, skipping loaded batches, reruns after a failure, row-count checks and chunked copying, against a fake BigQuery client |
-
-## Planned improvements
-
-These are the next steps for the package. Each is a good place to build on it.
-
-**Memory and speed**
-- Read only the rows a window can need, with a filter in the DuckDB query, keeping the masking and status rules in step. Today every batch reads each table in full, so one runner needs about 4 GB.
-- Build batch 0 in chunks instead of whole tables in memory.
-- Remove the extra copies pandas makes while masking and filtering, then compare pandas with Polars or Dask on the same batches.
-
-**Loader**
-- A catch-up mode: group pending batches into chunks, load each table once per chunk and the chunk's markers in one job. A backfill or a restore of raw then takes minutes instead of a day, and stays far inside BigQuery's limit of 1,500 load jobs per table per day.
-- Skip a table whose rows for the batch are already in raw, so reruns stop creating copies.
-- Retries with backoff for temporary BigQuery errors.
-- Detect schema changes between a batch and its raw table before loading.
-- Other targets and file formats behind the same contract.
-
-**Runner**
-- A lock file in the landing zone, so a second runner stops at once instead of colliding with the first.
-- Scheduled daily runs: cron, launchd or Task Scheduler on the machine that holds the snapshot.
-
-**Snapshot**
-- Stream large tables in chunks, record each finished table so an interrupted copy resumes, and copy into a staging table that replaces the live one in one step.
-
-**Realistic source behaviour.** The simulator replays clean data. These scenarios are planned, each with a dbt test that catches it:
-- delete events: removed orders, customer erasure requests;
-- late-arriving rows, and duplicate or out-of-order deliveries;
-- missing or partial batches, and delivery outages that trip freshness checks;
-- schema drift: new, renamed, retyped or dropped columns;
-- dirty values: nulls, bad emails, negative prices, unknown statuses, orphan keys;
-- volume anomalies: a promotion spike, a tracking outage;
-- reference data changes, such as product price or customer address changes, to drive Type 2 dimensions;
-- one scenario file that switches these on with rates and the seed, so each scenario is reproducible. The seed is already recorded in every manifest for this purpose.
-
-**Beyond replay**
-- A generator mode that produces new synthetic data instead of replaying the snapshot, behind the same landing contract.
-- Packaging the simulator as a library others can use for practice data.
-- A real change-data-capture source instead of the simulator: an operational database whose changes stream through a CDC tool and a message queue into the landing zone.
+| `tests/test_loader.py` | loading, skipping loaded batches, reruns after a failure, row-count checks, chunked copying, and one run at a time, against a fake BigQuery client |

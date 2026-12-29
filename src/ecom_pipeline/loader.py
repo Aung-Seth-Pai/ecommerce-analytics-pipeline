@@ -33,6 +33,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
+import google.auth
+from google.auth import impersonated_credentials
 
 from ecom_pipeline.config import Settings
 from ecom_pipeline.landing_contract import Manifest, read_manifest
@@ -40,6 +42,7 @@ from ecom_pipeline.landing_contract import Manifest, read_manifest
 LOADED_BATCHES_TABLE = "_loaded_batches"
 CHUNK_ROWS = 100_000                           # rows held in memory at a time while copying a file
 LOCK_NAME = ".loader.lock"
+CLOUD_PLATFORM_SCOPE = ["https://www.googleapis.com/auth/cloud-platform"]
 
 INGESTION_FIELDS = [
     pa.field("_batch_id", pa.int64()),
@@ -257,6 +260,19 @@ def run(
             log.info("batch %d loaded: %d tables appended", manifest.batch_id, appended)
     return [manifest.batch_id for _, manifest in pending]
 
+def impersonate(service_account: str):
+    """Credentials that act as service_account, made from your Application Default Credentials.
+
+    Your own login needs Service Account Token Creator on the service account. Nothing is
+    checked here: a missing permission fails at the first BigQuery call.
+    """
+    source, _ = google.auth.default(scopes=CLOUD_PLATFORM_SCOPE)
+    return impersonated_credentials.Credentials(
+        source_credentials=source,
+        target_principal=service_account,
+        target_scopes=CLOUD_PLATFORM_SCOPE,
+    )
+
 def main() -> None:
     """Command-line entry point: read Settings, then load."""
     parser = argparse.ArgumentParser(description="Load landed batches into BigQuery raw tables.")
@@ -270,7 +286,14 @@ def main() -> None:
     project = settings.require_gcp_project()
     landing_dir = args.landing_dir if args.landing_dir is not None else settings.landing_dir
     
-    client = bigquery.Client(project=project, location=settings.gcp_location)
+    service_account = settings.require_loader_service_account()
+    log.info("loading into %s.%s as %s", project, settings.raw_dataset, service_account)
+    client = bigquery.Client(
+        project=project,
+        location=settings.gcp_location,
+        credentials=impersonate(service_account),
+    )
+
     try:
         run(client, f"{project}.{settings.raw_dataset}", landing_dir, dry_run=args.dry_run)
     except LoaderLockedError as error:
