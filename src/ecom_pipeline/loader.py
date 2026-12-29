@@ -14,6 +14,9 @@ stay, and the next run appends the whole batch again. The two copies are identic
 _loaded_at, so dbt staging keeps one row per (key, _batch_id). dbt runs only after the loader
 has finished without an error.
 
+Only one run loads into a landing zone at a time: a run holds the lock file .loader.lock in
+the landing zone while it reads _loaded_batches and loads, and a second run stops at once.
+
     uv run python -m ecom_pipeline.loader              # load every batch not loaded yet
     uv run python -m ecom_pipeline.loader --dry-run    # list them, load nothing
 """
@@ -23,6 +26,8 @@ import logging
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+from contextlib import contextmanager
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -34,6 +39,7 @@ from ecom_pipeline.landing_contract import Manifest, read_manifest
 
 LOADED_BATCHES_TABLE = "_loaded_batches"
 CHUNK_ROWS = 100_000                           # rows held in memory at a time while copying a file
+LOCK_NAME = ".loader.lock"
 
 INGESTION_FIELDS = [
     pa.field("_batch_id", pa.int64()),
@@ -185,35 +191,71 @@ def load_batch(client: bigquery.Client, dataset_id: str, folder: Path, manifest:
     append_small_table(client, f"{dataset_id}.{LOADED_BATCHES_TABLE}", marker)
     return appended
 
+class LoaderLockedError(RuntimeError):
+    """Another loader run holds the lock on this landing zone."""
 
-def run(
-    client: bigquery.Client, dataset_id: str, landing_dir: Path, *, dry_run: bool = False
-) -> list[int]:
-    """Load every finished batch that is not in _loaded_batches yet, in batch id order.
+@contextmanager
+def landing_lock(landing_dir: Path):
+    """Hold the landing zone's lock for the duration of the with block.
 
-    Returns:
-        The ids of the batches loaded (or, with dry_run, the ones that would be).
-
-    Raises:
-        google.api_core.exceptions.NotFound: the dataset does not exist.
+    The lock is a file created atomically: creation fails if it already exists, so two runs
+    can never both hold it. It is removed when the block ends, also after an error. A process
+    that is killed cannot remove it; the error message says what to do then.
     """
-    client.get_dataset(dataset_id)             # fail before any work if the dataset is missing
+    lock_file = landing_dir / LOCK_NAME
+    try:
+        lock_file.touch(exist_ok=False)
+    except FileExistsError:
+        raise LoaderLockedError(
+            f"{lock_file} exists: another loader may be running. "
+            "If none is (for example after a crash), delete the file and run again."
+        ) from None
+    try:
+        yield
+    finally:
+        lock_file.unlink(missing_ok=True)
+
+def find_pending_batches(
+    client: bigquery.Client, dataset_id: str, landing_dir: Path
+) -> list[tuple[Path, Manifest]]:
+    """Return the finished batches that are not in _loaded_batches yet, in batch id order."""
     loaded = get_loaded_batch_ids(client, dataset_id)
     pending = [
         (folder, manifest)
         for folder, manifest in find_finished_batches(landing_dir)
         if manifest.batch_id not in loaded
     ]
-    pending_ids = [manifest.batch_id for _, manifest in pending]
-    log.info("%d batches already loaded, %d to load: %s", len(loaded), len(pending), pending_ids)
+    log.info("%d batches already loaded, %d to load: %s",
+             len(loaded), len(pending), [m.batch_id for _, m in pending])
+    return pending
+
+
+def run(
+    client: bigquery.Client, dataset_id: str, landing_dir: Path, *, dry_run: bool = False
+) -> list[int]:
+    """Load every finished batch that is not in _loaded_batches yet, in batch id order.
+
+    Only one run may load into a landing zone at a time. The lock is taken before
+    _loaded_batches is read, so a run never acts on a list of pending batches that another
+    run has since loaded. A dry run writes nothing and takes no lock.
+
+    Returns:
+        The ids of the batches loaded (or, with dry_run, the ones that would be).
+
+    Raises:
+        google.api_core.exceptions.NotFound: the dataset does not exist.
+        LoaderLockedError: another run holds the lock.
+    """
+    client.get_dataset(dataset_id)             # fail before any work if the dataset is missing
     if dry_run:
-        return pending_ids
+        return [manifest.batch_id for _, manifest in find_pending_batches(client, dataset_id, landing_dir)]
 
-    for folder, manifest in pending:
-        appended = load_batch(client, dataset_id, folder, manifest)
-        log.info("batch %d loaded: %d tables appended", manifest.batch_id, appended)
-    return pending_ids
-
+    with landing_lock(landing_dir):
+        pending = find_pending_batches(client, dataset_id, landing_dir)
+        for folder, manifest in pending:
+            appended = load_batch(client, dataset_id, folder, manifest)
+            log.info("batch %d loaded: %d tables appended", manifest.batch_id, appended)
+    return [manifest.batch_id for _, manifest in pending]
 
 def main() -> None:
     """Command-line entry point: read Settings, then load."""
@@ -227,8 +269,12 @@ def main() -> None:
     settings = Settings()
     project = settings.require_gcp_project()
     landing_dir = args.landing_dir if args.landing_dir is not None else settings.landing_dir
+    
     client = bigquery.Client(project=project, location=settings.gcp_location)
-    run(client, f"{project}.{settings.raw_dataset}", landing_dir, dry_run=args.dry_run)
+    try:
+        run(client, f"{project}.{settings.raw_dataset}", landing_dir, dry_run=args.dry_run)
+    except LoaderLockedError as error:
+        raise SystemExit(str(error)) from None
 
 
 if __name__ == "__main__":

@@ -223,6 +223,54 @@ def test_a_later_run_loads_only_the_batches_landed_since(land, client):
     assert loader.run(client, DATASET, landing_dir) == [2, 3]
     assert len(client.rows("orders")) == manifest_rows(landing_dir, "orders")
 
+# --- one run at a time ------------------------------------------------------------------------
+
+def hold_lock(landing_dir):
+    """Create the lock file, as a run in progress would."""
+    (landing_dir / loader.LOCK_NAME).touch()
+
+
+def test_a_run_refuses_to_start_while_another_holds_the_lock(landing_dir, client):
+    hold_lock(landing_dir)
+    with pytest.raises(loader.LoaderLockedError, match="another loader may be running"):
+        loader.run(client, DATASET, landing_dir)
+    assert client.appends == {}
+    # a refused run must never remove the lock of the run that holds it
+    assert (landing_dir / loader.LOCK_NAME).exists()
+
+
+def test_the_lock_is_released_after_a_run(landing_dir, client):
+    loader.run(client, DATASET, landing_dir)
+    assert not (landing_dir / loader.LOCK_NAME).exists()
+
+
+def test_the_lock_is_released_when_a_run_fails(landing_dir, client):
+    client.fail_on_table = "orders"
+    with pytest.raises(ServiceUnavailable):
+        loader.run(client, DATASET, landing_dir)
+    assert not (landing_dir / loader.LOCK_NAME).exists()
+    client.fail_on_table = None
+    assert loader.run(client, DATASET, landing_dir) == [0, 1, 2, 3]   # the next run is not blocked
+
+
+def test_a_dry_run_works_while_the_lock_is_held(landing_dir, client):
+    hold_lock(landing_dir)
+    assert loader.run(client, DATASET, landing_dir, dry_run=True) == [0, 1, 2, 3]
+    assert (landing_dir / loader.LOCK_NAME).exists()
+
+
+def test_loaded_batches_are_read_only_while_the_lock_is_held(landing_dir, client):
+    # otherwise a run could load a pending list that another run loaded in the meantime
+    lock_held_at_query = []
+    original_query = client.query
+
+    def query(sql):
+        lock_held_at_query.append((landing_dir / loader.LOCK_NAME).exists())
+        return original_query(sql)
+
+    client.query = query
+    loader.run(client, DATASET, landing_dir)
+    assert lock_held_at_query == [True]
 
 # --- failures ---------------------------------------------------------------------------------
 
