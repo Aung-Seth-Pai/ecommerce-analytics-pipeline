@@ -3,7 +3,7 @@
 The dbt project of [ecommerce-analytics-pipeline](../../README.md). It turns the append-only change log that the loader writes to BigQuery (`ecommerce_raw`) into a tested Kimball star schema, which the Data Studio dashboard reads.
 
 - **Engine:** dbt v2 (the Fusion engine) on BigQuery, with `static_analysis: strict`.
-- **Build style (Phase 1):** every model is rebuilt in full on each run. Incremental models come after Phase 1 is complete.
+- **Build style:** marts are tables only in production; development and CI build every model as a view. Pull requests and merges build only the models that changed and everything downstream of them, against the production manifest. Every model a run selects is rebuilt in full.
 - **Source data:** a frozen snapshot of Google's public `thelook_ecommerce` dataset, replayed as daily batches. The data is synthetic; see [Known data caveats](#known-data-caveats).
 
 ## Layers
@@ -13,7 +13,7 @@ The dbt project of [ecommerce-analytics-pipeline](../../README.md). It turns the
 | Sources | `models/staging/_src_ecommerce.yml` | – | Bronze | `ecommerce_raw`: every delivered version of every row, plus `_loaded_batches`, the record of fully loaded batches |
 | Staging | `models/staging/` | views | Silver | One row per key per batch: finished batches only, reload copies removed, columns renamed and typed |
 | Intermediate | `models/intermediate/` | views | Silver | Latest version per key, joins and roll-ups that the marts build on |
-| Marts | `models/marts/` | tables | Gold | Kimball dimensions and facts for BI |
+| Marts | `models/marts/` | tables in production, views elsewhere | Gold | Kimball dimensions and facts for BI |
 
 How data flows through the layers:
 
@@ -40,7 +40,7 @@ How data flows through the layers:
     <td align="center" valign="top" width="150">
       <img src="../../docs/assets/icons/dbt.svg" alt="dbt" height="48"><br>
       <b>Marts</b><br>
-      <sub><code>dim_*</code> and <code>fct_*</code> tables<br>+ <code>order_statuses</code> seed</sub>
+      <sub><code>dim_*</code> and <code>fct_*</code><br>tables in production<br>+ <code>order_statuses</code> seed</sub>
     </td>
     <td align="center">➜</td>
     <td align="center" valign="top" width="150">
@@ -52,6 +52,8 @@ How data flows through the layers:
 </table>
 
 Each environment has one dataset (`ecommerce_dev` locally, `ecommerce_ci` for pull requests and `ecommerce_prod` for deploys), and the layers inside it are told apart by table prefix.
+
+**Materialization by environment.** `dbt_project.yml` sets marts to `table` only when the target is `prod`, and to `view` everywhere else. The BigQuery sandbox never refunds the storage a table used, so only production, which the dashboard reads, pays for tables. Development and CI run the same SQL and the same tests as views.
 
 ## Models
 
@@ -117,7 +119,7 @@ Which dimensions each fact joins to. `order_id` is a degenerate dimension on the
 - **Retail P&L vocabulary.** GMV (`gmv`) is everything ordered. Gross sales exclude cancellations. Net sales (`net_sales`) also exclude returns. Gross profit (`gross_profit`) is net sales minus the cost of the kept items. Gross margin % is a ratio computed in the BI tool. Returned items are assumed restocked.
 - **Two date bases for net sales.** `fct_order_items` and `fct_orders` count net sales on the order date, from each item's current state, so past months change when returns arrive. `fct_sales_movements` books sales and refunds on the date money moved, so a month that has passed never changes. Both agree over all time, and a test reconciles them per item.
 - **Outcome maturity.** Return rate and delivery time are measured only on orders old enough for the outcome to have happened. Age is measured against `int_data_cutoff`, the end of the loaded data, never `current_date`, so a replay or a delayed load is handled and rebuilding the same data gives the same results.
-- **Measures in facts, descriptions in dimensions.** A user's lifetime order and activity measures live in `fct_user_summary`, so `dim_users` depends only on the user record and stays stable, ready for Type 2 history later.
+- **Measures in facts, descriptions in dimensions.** A user's lifetime order and activity measures live in `fct_user_summary`, so `dim_users` depends only on the user record and stays stable.
 - **No link between orders and sessions.** Events carry no order id, and purchase events can't be matched to orders by time, so the funnel is reported as totals per step.
 - **Status sort order lives in a seed,** so every tool shows statuses in lifecycle order.
 - **SQL portability.** ANSI SQL first. BigQuery-only features are used only where needed: `QUALIFY`, `ST_DISTANCE`, `TIMESTAMP_DIFF`.
@@ -169,7 +171,7 @@ Both values are thelook's hard limits: every return happens within 3 days of del
 gcloud auth application-default login --impersonate-service-account=SERVICE_ACCOUNT_EMAIL
 ```
 
-The service account needs BigQuery Job User and BigQuery Read Session User on the project, Data Editor on the target dataset, and Data Viewer on `ecommerce_raw`.
+The service account needs BigQuery Job User and BigQuery Read Session User on the project, Data Editor on the target dataset, and Data Viewer on `ecommerce_raw`. For slim local builds (below) it also needs Data Viewer on `ecommerce_prod`. Your own Google account needs Service Account Token Creator on the service account to impersonate it.
 
 **Profile** (`~/.dbt/profiles.yml`, outside the repository):
 
@@ -198,6 +200,23 @@ dbt docs generate         # build the documentation site
 dbt docs serve            # browse models, columns and lineage
 ```
 
+**Slim builds.** CI and Deploy build only what changed, by comparing the code with production's manifest (see the [project README](../../README.md#cicd-and-environments)). You can do the same locally, so `ecommerce_dev` holds only the models you are working on and everything else is read from production:
+
+```bash
+# 1. Download the latest production manifest into a folder outside the repository,
+#    and put the project ID back in place of the placeholder
+gh run list --workflow deploy.yml --branch main --status success --limit 1
+gh run download <run-id> -n dbt-prod-manifest -D /tmp/prod-manifest
+mkdir -p ../../../dbt-state/prod
+sed "s|__GCP_PROJECT__|YOUR_GCP_PROJECT|g" /tmp/prod-manifest/manifest.json > ../../../dbt-state/prod/manifest.json
+
+# 2. List, then build, the models you changed and everything downstream of them
+dbt ls    --select state:modified+ --state ../../../dbt-state/prod
+dbt build --select state:modified+ --defer --state ../../../dbt-state/prod
+```
+
+The folder sits outside the repository because the restored manifest contains the project ID. Download it again after every deploy, or dbt compares your code with an older production.
+
 ## Known data caveats
 
 thelook is generated data, and some of its patterns would not hold in a real shop. They are documented as properties of the source, not fixed:
@@ -213,8 +232,3 @@ thelook is generated data, and some of its patterns would not hold in a real sho
 - **Every session views at least one product,** so a "product view" step in a funnel is always 100%.
 - **Sessions and users use different traffic-source values.** Sessions: Adwords, Email, Facebook, Organic, YouTube. Users' sign-up source: Display, Email, Facebook, Organic, Search. Compare them only where the names match.
 - **Purchase sessions follow order items, not orders.** thelook generates one session with exactly one purchase event per item bought, so sessions with a purchase outnumber orders and can't be matched to them; session conversion reads as "sessions with a purchase event", not "sessions that became an order".
-
-## Roadmap
-
-- **Phase 3:** billing, incremental models with lookback windows (the maturity flags and session rows change for recent data, so recent rows must be recomputed, not only new ones), partitioning and clustering.
-- **Later phases:** status changes and deletes from the simulator, late and messy batches, Type 2 history with surrogate keys, an unknown-user member for anonymous activity, and a monthly per-user snapshot.
