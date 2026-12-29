@@ -10,9 +10,10 @@ Settings are built once, in a command's main(), and passed to the code that need
 Nothing here runs on import. Relative paths are taken from the repo root, so a command gives
 the same result whichever folder it is started from.
 
-Credentials are not settings. Google's libraries find them through Application Default
-Credentials: your gcloud login locally, workload identity in CI, the attached service account
-in production.
+Credentials are not settings: Google's libraries find them through Application Default
+Credentials (your gcloud login locally, workload identity in CI). Which service account a
+command acts as is a setting: the loader impersonates loader_service_account and refuses to
+run without it.
 
     uv run python -m ecom_pipeline.config      # print the values the commands would use
 """
@@ -45,6 +46,10 @@ class Settings(BaseSettings):
     source_dataset: str = "bigquery-public-data.thelook_ecommerce"
     raw_dataset: str = "ecommerce_raw"
 
+    # The service account the loader acts as, impersonated from your own credentials. The
+    # loader refuses to run without it, so it never loads as a personal account by mistake.
+    loader_service_account: str | None = None
+
     # Local files
     duckdb_path: Path = Path("data/snapshot.duckdb")
     landing_dir: Path = Path("data/landing")
@@ -60,6 +65,15 @@ class Settings(BaseSettings):
         if not self.gcp_project:
             raise ValueError("GCP_PROJECT is not set. Add it to .env or the environment.")
         return self.gcp_project
+
+    def require_loader_service_account(self) -> str:
+        """Return loader_service_account, or raise a clear error: the loader never runs without one."""
+        if not self.loader_service_account:
+            raise ValueError(
+                "LOADER_SERVICE_ACCOUNT is not set. Add it to .env or the environment; "
+                "the loader never runs as your own account."
+            )
+        return self.loader_service_account
 
 
 if __name__ == "__main__":

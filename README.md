@@ -85,17 +85,17 @@ Metric definitions (GMV, net sales, gross profit, the two date bases for revenue
 **Prerequisites**
 - [uv](https://docs.astral.sh/uv/) and Python 3.13.
 - A Google Cloud project with BigQuery. The free sandbox works. Create an empty dataset for raw, for example `ecommerce_raw`, and one for dbt, for example `ecommerce_dev`.
-- The `gcloud` CLI, logged in with Application Default Credentials. Impersonating a service account keeps key files off your machine:
+- The `gcloud` CLI, logged in with Application Default Credentials as yourself. No key files: dbt and the loader each impersonate their own service account, set in `~/.dbt/profiles.yml` (`impersonate_service_account`) and in `.env` (`LOADER_SERVICE_ACCOUNT`).
 
   ```bash
-  gcloud auth application-default login --impersonate-service-account=SERVICE_ACCOUNT_EMAIL
+  gcloud auth application-default login
   ```
 
 **Set up**
 
 ```bash
 uv sync --all-groups
-cp .env.example .env        # then set GCP_PROJECT and RAW_DATASET
+cp .env.example .env       # then set GCP_PROJECT, RAW_DATASET and LOADER_SERVICE_ACCOUNT
 uv run python -m ecom_pipeline.config      # check the values the commands will use
 ```
 
