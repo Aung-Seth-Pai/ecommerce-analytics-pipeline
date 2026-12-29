@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 30
     environment: production   # unlocks GCP_PROD_SA; GitHub allows this only from main
     permissions:
+      actions: read
       contents: read
       id-token: write
     env:
@@ -65,8 +66,39 @@ jobs:
       - name: Check the connection
         run: dbt debug --target prod
 
+      - name: Fetch and restore the previous prod manifest
+        id: state
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_WORKFLOW: deploy.yml
+          ARTIFACT_NAME: dbt-prod-manifest
+          STATE_DIR: prod-state
+        run: |
+          set -euo pipefail
+          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$DEPLOY_WORKFLOW" \
+            --branch main --status success --limit 1 --json databaseId -q '.[0].databaseId // empty')
+          if [ -n "$run_id" ] && gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+               -n "$ARTIFACT_NAME" -D "$STATE_DIR" && [ -f "$STATE_DIR/manifest.json" ]; then
+            sed -i "s|__GCP_PROJECT__|${GCP_PROJECT_ID}|g" "$STATE_DIR/manifest.json"
+            if grep -qF "__GCP_PROJECT__" "$STATE_DIR/manifest.json"; then
+              echo "::error::Placeholder still in the prod manifest"; exit 1
+            fi
+            echo "mode=slim" >> "$GITHUB_OUTPUT"
+            echo "source_run_id=$run_id" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No previous prod manifest; running a full build."
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build modified models and their children (slim deploy)
+        if: steps.state.outputs.mode == 'slim'
+        run: |
+          echo "Comparing against prod manifest from deploy run ${{ steps.state.outputs.source_run_id }}"
+          dbt build --target prod --static-analysis strict --select state:modified+ --state prod-state
+
       - name: Build and test every model
-        if: github.event.inputs.mode != 'manifest-only'
+        if: steps.state.outputs.mode == 'full' || github.event.inputs.mode == 'build'
         run: dbt build --target prod --static-analysis strict
 
       - name: Write the prod manifest (for slim CI) without building
