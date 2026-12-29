@@ -44,6 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
+      actions: read # allows reading github action artifacts
       contents: read
       id-token: write # lets the job ask GitHub for an OIDC token (workload identity federation)
     # Every pull request builds into the same dataset, so dbt runs wait for each other.
@@ -83,5 +84,36 @@ jobs:
       - name: Check the connection
         run: dbt debug --target ci
 
-      - name: Build and test every model
+      - name: Fetch and restore the prod manifest
+        id: state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_WORKFLOW: deploy.yml
+          ARTIFACT_NAME: dbt-prod-manifest
+          STATE_DIR: prod-state
+        run: |
+          set -euo pipefail
+          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$DEPLOY_WORKFLOW" \
+            --branch main --status success --limit 1 --json databaseId -q '.[0].databaseId // empty')
+          if [ -n "$run_id" ] && gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+               -n "$ARTIFACT_NAME" -D "$STATE_DIR" && [ -f "$STATE_DIR/manifest.json" ]; then
+            sed -i "s|__GCP_PROJECT__|${GCP_PROJECT_ID}|g" "$STATE_DIR/manifest.json"
+            if grep -qF "__GCP_PROJECT__" "$STATE_DIR/manifest.json"; then
+              echo "::error::Placeholder still in the prod manifest"; exit 1
+            fi
+            echo "mode=slim" >> "$GITHUB_OUTPUT"
+            echo "source_run_id=$run_id" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No prod manifest found; running a full build."
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build modified models and their children (slim CI)
+        if: steps.state.outputs.mode == 'slim'
+        run: |
+          echo "Comparing against prod manifest from deploy run ${{ steps.state.outputs.source_run_id }}"
+          dbt build --target ci --static-analysis strict --select state:modified+ --defer --state prod-state
+
+      - name: Build and test every model (no prod manifest)
+        if: steps.state.outputs.mode == 'full'
         run: dbt build --target ci --static-analysis strict
