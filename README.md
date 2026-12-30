@@ -218,6 +218,17 @@ The dbt tests run as part of `dbt build`. Both run on every pull request; see [C
 - **Full data refresh.** Google regenerates `thelook_ecommerce` every day: each new copy runs up to the current date, but its whole history is generated again, with different orders, users and events. A newer copy therefore cannot be appended to the raw tables already loaded, so bringing the data up to date means a full reload from a new snapshot; see [CI/CD and environments](#cicd-and-environments). This is a limit of the source, not of the batch replay: the runner already delivers the snapshot day by day.
 - **The snapshot file is not shared.** Each user takes their own copy from the public dataset, so two copies taken on different days can differ.
 
+## Possible extensions
+
+Ideas for taking the project further, for anyone building on it:
+
+- **Incremental models** with lookback windows, plus partitioning and clustering, once billing is enabled (the sandbox allows no updates or deletes).
+- **Live data:** generate new days beyond the end of the snapshot, so loads and deploys can run on a schedule and freshness tests matter.
+- **Orchestration and monitoring:** scheduled load-then-deploy runs with alerts on late or failed data.
+- **A semantic layer** (for example MetricFlow), so metrics are defined once and reused by BI tools and AI assistants.
+- **History and messier data:** Type 2 dimensions, periodic snapshots, and simulated late, duplicate and schema-drifted batches with a test for each.
+- **Faster replay:** read only the rows a batch window needs, so the runner uses far less memory.
+
 ## Acknowledgements
 
 - Source data: Google's public BigQuery dataset `bigquery-public-data.thelook_ecommerce`.
